@@ -1,0 +1,35 @@
+{
+  "author": "unholycannoly",
+  "content_scripts": [
+    {
+      "js": [
+        "scripts/logger.js",
+        "scripts/storage_manager.js",
+        "scripts/url_filter.js",
+        "scripts/youtube_dom_observer.js",
+        "scripts/badge_manager.js",
+        "scripts/youtube_action_handler.js",
+        "scripts/ui_controls.js",
+        "scripts/main.js"
+      ],
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Automatically hides YouTube videos that appear too frequently.",
+  "developer": {
+    "name": "a02a4cdf-0144-4ae3-8b5b-d42b181b77a0"
+  },
+  "icons": {
+    "128": "icons/icon128.png"
+  },
+  "manifest_version": 3,
+  "name": "YouTube Recommendation Filter",
+  "permissions": [
+    "storage"
+  ],
+  "update_url": "https://extension-updates.opera.com/api/omaha/update/",
+  "version": "1.1.5"
+}
