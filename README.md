@@ -69,6 +69,10 @@ Common causes:
 - YouTube changed the markup for recommendation tiles or action menus.
 - A tile has not yet reached the hide threshold.
 
+## Community
+
+Discord: [https://discord.gg/v7nG4SgNYr](https://discord.gg/v7nG4SgNYr)
+
 ## Project Layout
 
 ```text
