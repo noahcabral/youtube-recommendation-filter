@@ -35,11 +35,7 @@ The current hide threshold is `5` sightings.
 2. Open your browser's extensions page.
 3. Enable `Developer mode`.
 4. Click `Load unpacked`.
-5. Select this folder:
-
-```text
-D:\youtube recommendation filter
-```
+5. Select the repository folder you downloaded or cloned.
 
 ### Opera
 
