@@ -2,7 +2,7 @@ console.log('[unholycannoly] youtube_action_handler.js: BOOT');
 /**
  * YouTube Recommendation Filter - Action Handler
  * Company: unholycannoly
- *
+ * 
  * Logic Overview:
  * This script handles the automated interaction with the YouTube UI to hide videos.
  * It simulates clicking the menu button (three dots) and then selecting the "Not interested" option.
@@ -36,8 +36,10 @@ class YouTubeActionHandler {
     async _doHide(tile, title) {
         await this.sleep(200); // Small gap between videos to avoid menu overlap
 
+        const auditTrail = [];
         const logAudit = async (msg) => {
             console.log(`[unholycannoly][AUDIT] ${msg}`);
+            auditTrail.push(msg);
             if (window.ytLogger) await window.ytLogger.info(`[AUDIT] ${msg}`, 'youtube_action_handler.js', 36);
         };
 
@@ -47,71 +49,150 @@ class YouTubeActionHandler {
             // Early exit: if the tile has already been dismissed (YouTube shows "Undo" UI)
             const dismissedCheck = tile.closest('ytd-rich-item-renderer');
             if (dismissedCheck && dismissedCheck.querySelector('notification-multi-action-renderer, notification-text-renderer')) {
-                await logAudit('SKIP: Tile already dismissed (YouTube confirmation UI detected).');
+                await logAudit(`SKIP: Tile already dismissed (YouTube confirmation UI detected).`);
                 if (window.ytStorage) await window.ytStorage.removeVideo(title);
                 return true;
             }
 
-            // Step 1: Find the menu button. Newer lockup layouts move it around, so search a wider ancestor set.
-            const searchRoots = this._collectSearchRoots(tile);
-            const maxMenuAttempts = 5;
+            // Step 1: Find the menu button
+            // The menu button may live OUTSIDE the inner tile, on a parent like ytd-rich-item-renderer
             let menuButton = null;
+            const menuSelectors = [
+                'button[aria-label="Action menu"]',
+                '#menu yt-icon-button button',
+                'ytd-menu-renderer yt-icon-button button',
+                'ytd-menu-renderer button',
+                'yt-icon-button#button button',
+                'yt-icon-button.dropdown-trigger button',
+                '.yt-lockup-metadata-view-model__menu-button button',
+                '.ytLockupMetadataViewModelMenuButton button',
+                'button-view-model button',
+                'button.ytSpecButtonShapeNextIconButton',
+                'button.ytSpecButtonShapeNextHost.ytSpecButtonShapeNextIconButton',
+                '.shortsLockupViewModelHostOutsideMetadataMenu button', // Shorts menu button
+                'yt-icon-button'
+            ];
+
+            // Build a list of search roots: the tile itself, then walk up to parent containers
+            const searchRoots = [tile];
+            const parentSelectors = ['ytd-rich-item-renderer', 'ytd-video-renderer', 'ytd-compact-video-renderer', 'ytd-grid-video-renderer'];
+            for (const ps of parentSelectors) {
+                const parent = tile.closest(ps);
+                if (parent && parent !== tile) {
+                    searchRoots.push(parent);
+                }
+            }
+            // Also try direct parentElement as last resort
+            if (tile.parentElement && !searchRoots.includes(tile.parentElement)) {
+                searchRoots.push(tile.parentElement);
+            }
 
             await logAudit(`Searching ${searchRoots.length} root(s) for menu button...`);
-            this._simulateHover(searchRoots);
-            await logAudit(`Hover simulated on ${searchRoots.length} root(s). Waiting for render...`);
-            await this.sleep(350);
 
-            for (let i = 0; i < maxMenuAttempts; i++) {
-                menuButton = this._findMenuButton(searchRoots);
+            // Step 1a: Simulate hover on all roots to force YouTube to render the menu button
+            // YouTube lazy-loads the three-dots button only on hover
+            for (const root of searchRoots) {
+                const hoverEvents = ['pointerenter', 'mouseenter', 'mouseover', 'pointermove', 'mousemove'];
+                for (const evtName of hoverEvents) {
+                    const evt = new PointerEvent(evtName, { bubbles: true, cancelable: true, composed: true });
+                    root.dispatchEvent(evt);
+                }
+            }
+            await logAudit(`Hover simulated on ${searchRoots.length} root(s). Waiting for render...`);
+            await this.sleep(250);
+
+            for (let i = 0; i < 5; i++) {
+                for (const root of searchRoots) {
+                    for (const selector of menuSelectors) {
+                        menuButton = root.querySelector(selector);
+                        if (menuButton) {
+                            await logAudit(`Found menu button via selector: ${selector} (on ${root.tagName})`);
+                            break;
+                        }
+                    }
+                    if (menuButton) break;
+
+                    // Try finding any button with 'menu' in aria-label
+                    const allButtons = Array.from(root.querySelectorAll('button, yt-icon-button, button-view-model, .ytLockupMetadataViewModelMenuButton'));
+                    menuButton = allButtons.find(b => {
+                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                        const cls = String(b.className || '').toLowerCase();
+                        return aria.includes('action menu')
+                            || aria.includes('menu')
+                            || cls.includes('ytspecbuttonshapenexticonbutton')
+                            || cls.includes('ytlockupmetadataviewmodelmenubutton');
+                    });
+                    if (menuButton) {
+                        await logAudit(`Found menu button via Aria-label scan (on ${root.tagName}).`);
+                        break;
+                    }
+                }
+
                 if (menuButton) break;
 
-                this._simulateHover(searchRoots);
-                await logAudit(`Menu button not found (attempt ${i + 1}/${maxMenuAttempts}), re-hovering and waiting 400ms...`);
+                // Re-hover on each retry to keep the button rendered
+                for (const root of searchRoots) {
+                    root.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, composed: true }));
+                    root.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+                }
+                await logAudit(`Menu button not found (attempt ${i + 1}/5), re-hovering and waiting 400ms...`);
                 await this.sleep(400);
             }
 
             if (!menuButton) {
-                const allRootChildren = searchRoots.flatMap(root => Array.from(root.querySelectorAll('*'))).slice(0, 50);
-                const structure = allRootChildren
-                    .map(node => `${node.tagName}${node.id ? '#' + node.id : ''}${node.className ? '.' + String(node.className).split(' ').join('.') : ''}`)
-                    .join(' | ');
+                // Shadow DOM fallback on all roots
+                for (const root of searchRoots) {
+                    menuButton = this._findInShadows(root, 'button[aria-label*="menu" i]') || this._findInShadows(root, 'yt-icon-button');
+                    if (menuButton) {
+                        await logAudit(`Found menu button in Shadow DOM of ${root.tagName}.`);
+                        break;
+                    }
+                }
+            }
+
+            if (!menuButton) {
+                // EXTREME DIAGNOSTIC
+                const allRootChildren = searchRoots.flatMap(r => Array.from(r.querySelectorAll('*'))).slice(0, 50);
+                const structure = allRootChildren.map(c => `${c.tagName}${c.id ? '#' + c.id : ''}${c.className ? '.' + String(c.className).split(' ').join('.') : ''}`).join(' | ');
                 await logAudit(`STRUCTURAL DIAGNOSTIC (First 50 nodes across ${searchRoots.length} roots): ${structure}`);
                 throw new Error('Menu button not found in tile, parents, or shadows');
             }
 
-            menuButton = this._normalizeClickable(menuButton);
-            await logAudit(`Found menu button candidate: ${menuButton.tagName}`);
+            // Normalize host/container elements to a directly clickable button when possible.
+            if (menuButton.tagName === 'BUTTON-VIEW-MODEL' || menuButton.classList?.contains('ytLockupMetadataViewModelMenuButton')) {
+                const nestedButton = menuButton.querySelector('button') || menuButton.shadowRoot?.querySelector('button');
+                if (nestedButton) {
+                    menuButton = nestedButton;
+                    await logAudit('Normalized menu button host/container to nested button element.');
+                }
+            }
 
             // Step 2: Open the menu
-            await logAudit('Dispatching events to menu button...');
+            await logAudit(`Dispatching events to menu button...`);
             this._dispatchEvents(menuButton);
             await this.sleep(600);
 
             // Step 3: Deep Search for "Not interested"
             let targetItem = null;
-            let scannedItems = [];
-
+            let lastScannedItems = [];
             for (let i = 0; i < 6; i++) {
-                const roots = [
-                    document,
-                    ...Array.from(document.querySelectorAll('ytd-app, ytd-popup-container, #content, tp-yt-iron-dropdown, tp-yt-paper-dialog'))
-                ];
-                const itemSelector = 'ytd-menu-service-item-renderer, tp-yt-paper-item, ytd-menu-navigation-item-renderer, iron-item, yt-list-item-view-model, [role="menuitem"], .yt-dropdown-menu-item';
+                // Search for the menu items in the entire document and shadows
+                const roots = [document, ...Array.from(document.querySelectorAll('ytd-app, ytd-popup-container, #content, tp-yt-iron-dropdown'))];
                 const items = [];
 
                 for (const root of roots) {
-                    items.push(...this._queryAllIncludingShadow(root, itemSelector));
+                    const selector = 'ytd-menu-service-item-renderer, tp-yt-paper-item, ytd-menu-navigation-item-renderer, iron-item, [role="menuitem"], .yt-dropdown-menu-item';
+                    const found = root.shadowRoot
+                        ? root.shadowRoot.querySelectorAll(selector)
+                        : root.querySelectorAll(selector);
+                    items.push(...found);
                 }
+                lastScannedItems = Array.from(items);
 
-                scannedItems = Array.from(new Set(items));
+                if (i === 0) await logAudit(`Scanning ${items.length} potential menu items in DOM.`);
 
-                if (i === 0) {
-                    await logAudit(`Scanning ${scannedItems.length} potential menu items in DOM.`);
-                }
-
-                for (const item of scannedItems) {
-                    const text = (item.textContent || '').trim().toLowerCase();
+                for (const item of items) {
+                    const text = item.textContent.trim().toLowerCase();
                     const aria = (item.getAttribute('aria-label') || '').toLowerCase();
 
                     if (text.includes('not interested') || text.includes('no me interesa') || text.includes('content_cut') || aria.includes('not interested')) {
@@ -123,7 +204,7 @@ class YouTubeActionHandler {
                     // Look for the specific "circle with slash" icon path data if text fails
                     const iconPath = item.querySelector('path')?.getAttribute('d');
                     if (iconPath && (iconPath.includes('M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z') || item.innerHTML.includes('not_interested'))) {
-                        await logAudit('Match found via Icon Path/Name');
+                        await logAudit(`Match found via Icon Path/Name`);
                         targetItem = item;
                         break;
                     }
@@ -135,250 +216,69 @@ class YouTubeActionHandler {
             }
 
             if (!targetItem) {
-                const itemPreview = scannedItems.slice(0, 10).map(item => (item.textContent || '').trim()).join(' | ');
+                // Log all items if we fail completely
+                const safeItems = Array.isArray(lastScannedItems)
+                    ? lastScannedItems
+                    : Array.from(lastScannedItems || []);
+                const itemPreview = safeItems
+                    .slice(0, 10)
+                    .map(it => it.textContent.trim())
+                    .join(' | ');
                 await logAudit(`FAILURE DIAGNOSTIC (First 10 items): ${itemPreview}`);
-                throw new Error(`Could not find "Not interested" in ${scannedItems.length} items checked.`);
+                throw new Error(`Could not find "Not interested" in ${safeItems.length} items checked.`);
             }
 
-            await logAudit('Clicking target item...');
+            await logAudit(`Clicking target item...`);
             this._dispatchEvents(targetItem);
 
-            await logAudit('SUCCESS: Hide command sent.');
+            await logAudit(`SUCCESS: Hide command sent.`);
             if (window.ytStorage) await window.ytStorage.removeVideo(title);
 
             return true;
         } catch (error) {
             await logAudit(`DEEP AUDIT FAILURE: ${error.message}`);
-            return this._applyLocalHide(tile, title, logAudit);
+
+            // Local Hide Fallback DISABLED — video stays visible so user can verify automation
+            await logAudit(`LOCAL HIDE DISABLED — "${title}" remains visible.`);
+
+            return false;
         } finally {
             // Queue handles serialization - no lock to release
         }
     }
 
-    _collectSearchRoots(tile) {
-        const roots = [];
-        const addRoot = (node) => {
-            if (node && node.nodeType === Node.ELEMENT_NODE && !roots.includes(node)) {
-                roots.push(node);
-            }
-        };
-
-        addRoot(tile);
-
-        [
-            'yt-lockup-view-model',
-            'ytd-rich-grid-media',
-            'ytd-rich-item-renderer',
-            'ytd-video-renderer',
-            'ytd-compact-video-renderer',
-            'ytd-grid-video-renderer',
-            'ytd-playlist-renderer',
-            'ytd-grid-playlist-renderer'
-        ].forEach(selector => addRoot(tile.closest(selector)));
-
-        let current = tile.parentElement;
-        for (let i = 0; current && i < 6; i++) {
-            addRoot(current);
-            current = current.parentElement;
-        }
-
-        return roots;
-    }
-
-    _simulateHover(roots) {
-        const hoverEvents = ['pointerenter', 'mouseenter', 'mouseover', 'pointermove', 'mousemove'];
-
-        for (const root of roots) {
-            for (const eventName of hoverEvents) {
-                const EventCtor = eventName.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
-                const event = new EventCtor(eventName, { bubbles: true, cancelable: true, composed: true });
-                root.dispatchEvent(event);
-            }
-        }
-    }
-
-    _findMenuButton(searchRoots) {
-        const preciseSelectors = [
-            'button[aria-label="Action menu"]',
-            'button[aria-label*="menu" i]',
-            '[aria-label*="menu" i][role="button"]',
-            '[aria-haspopup="menu"] button',
-            '[aria-haspopup="menu"]',
-            '#menu button',
-            '#menu yt-icon-button',
-            'ytd-menu-renderer button',
-            'ytd-menu-renderer yt-icon-button',
-            'yt-icon-button#button button',
-            'yt-icon-button.dropdown-trigger button',
-            '.yt-lockup-metadata-view-model__menu-button button',
-            '.shortsLockupViewModelHostOutsideMetadataMenu button'
-        ];
-
-        for (const root of searchRoots) {
-            for (const selector of preciseSelectors) {
-                const candidate = this._queryAllIncludingShadow(root, selector)
-                    .find(element => this._scoreMenuCandidate(element) > 0);
-                if (candidate) return candidate;
-            }
-
-            const genericCandidate = this._queryAllIncludingShadow(
-                root,
-                'button, [role="button"], yt-icon-button, tp-yt-paper-icon-button, button-view-model'
-            )
-                .map(candidate => ({ candidate, score: this._scoreMenuCandidate(candidate) }))
-                .filter(result => result.score > 0)
-                .sort((a, b) => b.score - a.score)[0];
-
-            if (genericCandidate) {
-                return genericCandidate.candidate;
-            }
-        }
-
-        return null;
-    }
-
-    _scoreMenuCandidate(element) {
-        if (!element || !this._looksVisible(element)) return 0;
-
-        const aria = (element.getAttribute('aria-label') || '').toLowerCase();
-        const title = (element.getAttribute('title') || '').toLowerCase();
-        const role = (element.getAttribute('role') || '').toLowerCase();
-        const hasPopup = (element.getAttribute('aria-haspopup') || '').toLowerCase();
-        const id = (element.id || '').toLowerCase();
-        const className = String(element.className || '').toLowerCase();
-        const text = (element.textContent || '').trim().toLowerCase();
-        const html = (element.innerHTML || '').toLowerCase();
-        const signals = [aria, title, id, className, text];
-
-        let score = 0;
-
-        if (signals.some(signal => signal.includes('action menu'))) score += 10;
-        if (signals.some(signal => signal.includes('menu'))) score += 7;
-        if (signals.some(signal => signal.includes('overflow') || signal.includes('dropdown'))) score += 4;
-        if (signals.some(signal => signal.includes('more'))) score += 2;
-        if (hasPopup === 'menu') score += 6;
-        if (role === 'button' || element.tagName === 'BUTTON') score += 2;
-        if (/icon-button|button-view-model|paper-icon-button/i.test(element.tagName)) score += 2;
-        if (html.includes('more_vert') || html.includes('overflow')) score += 3;
-
-        return score;
-    }
-
-    _looksVisible(element) {
-        if (!element || !element.isConnected) return false;
-
-        const style = window.getComputedStyle(element);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') {
-            return false;
-        }
-
-        const rect = element.getBoundingClientRect();
-        return rect.width > 0 || rect.height > 0;
-    }
-
-    _normalizeClickable(element) {
-        if (!element) return null;
-
-        if (element.matches?.('button, [role="button"], tp-yt-paper-icon-button')) {
-            return element;
-        }
-
-        if (element.shadowRoot) {
-            const shadowButton = element.shadowRoot.querySelector('button, [role="button"], tp-yt-paper-icon-button');
-            if (shadowButton) return shadowButton;
-        }
-
-        return element.querySelector?.('button, [role="button"], tp-yt-paper-icon-button') || element;
-    }
-
-    _queryAllIncludingShadow(root, selector) {
-        if (!root) return [];
-
-        const results = new Set();
+    _findInShadows(root, selector) {
         const queue = [root];
-
         while (queue.length > 0) {
-            const node = queue.shift();
-            if (!node) continue;
-
-            if (node.querySelectorAll) {
-                node.querySelectorAll(selector).forEach(match => results.add(match));
+            const el = queue.shift();
+            if (el.matches?.(selector)) return el;
+            if (el.shadowRoot) {
+                const found = el.shadowRoot.querySelector(selector);
+                if (found) return found;
+                queue.push(...Array.from(el.shadowRoot.children));
             }
-
-            if (node.shadowRoot) {
-                queue.push(node.shadowRoot);
-            }
-
-            if (node.children) {
-                queue.push(...Array.from(node.children));
-            } else if (node.documentElement) {
-                queue.push(node.documentElement);
-            }
+            queue.push(...Array.from(el.children));
         }
-
-        return Array.from(results);
-    }
-
-    async _applyLocalHide(tile, title, logAudit) {
-        const hideSelectors = [
-            'ytd-rich-item-renderer',
-            'ytd-rich-grid-media',
-            'ytd-video-renderer',
-            'ytd-compact-video-renderer',
-            'ytd-grid-video-renderer',
-            'ytd-playlist-renderer',
-            'ytd-grid-playlist-renderer',
-            'yt-lockup-view-model'
-        ];
-        const hideTarget = hideSelectors.map(selector => tile.closest(selector)).find(Boolean) || tile;
-
-        if (!hideTarget) {
-            await logAudit(`LOCAL HIDE FAILED - no hide target found for "${title}".`);
-            return false;
-        }
-
-        hideTarget.dataset.ytFilterLocallyHidden = 'true';
-        hideTarget.setAttribute('hidden', 'hidden');
-        hideTarget.style.setProperty('display', 'none', 'important');
-        hideTarget.style.setProperty('visibility', 'hidden', 'important');
-        hideTarget.style.setProperty('opacity', '0', 'important');
-        hideTarget.style.setProperty('pointer-events', 'none', 'important');
-        hideTarget.style.setProperty('height', '0', 'important');
-        hideTarget.style.setProperty('margin', '0', 'important');
-        hideTarget.style.setProperty('padding', '0', 'important');
-
-        await logAudit(`LOCAL HIDE FALLBACK APPLIED - "${title}" hidden in-page.`);
-        return true;
+        return null;
     }
 
     /**
      * Dispatches multiple mouse events to simulate a user click accurately.
      * YouTube components often listen for mousedown/mouseup rather than just click.
-     * @param {HTMLElement} element
+     * @param {HTMLElement} element 
      */
     _dispatchEvents(element) {
         if (!element) return;
-
-        const target = this._normalizeClickable(element);
-        if (typeof target.focus === 'function') {
-            target.focus({ preventScroll: true });
-        }
-
         ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
-            const eventProps = { view: window, bubbles: true, cancelable: true, composed: true, buttons: 1 };
-            const EventCtor = type.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
-            const event = new EventCtor(type, eventProps);
-            target.dispatchEvent(event);
+            const eventProps = { view: window, bubbles: true, cancelable: true, buttons: 1 };
+            const event = type.startsWith('pointer') ? new PointerEvent(type, eventProps) : new MouseEvent(type, eventProps);
+            element.dispatchEvent(event);
         });
-
-        if (typeof target.click === 'function') {
-            target.click();
-        }
     }
 
     /**
      * Utility sleep function for async delays.
-     * @param {number} ms
+     * @param {number} ms 
      */
     sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
